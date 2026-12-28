@@ -341,10 +341,13 @@ th,td{padding:10px 8px;border-bottom:1px solid #334155;text-align:left}
 <div class="container">
   <div id="tab-pos" class="grid">
     <div class="card">
-      <div class="scan-box">
-        <input id="scanInput" class="scan-input" placeholder="请用扫码枪扫商品条码 / 输入后回车" autofocus>
+           <div class="scan-box">
+        <input id="scanInput" class="scan-input" placeholder="扫码枪扫条码 / 输入回车" autofocus>
+        <button class="btn btn-green" onclick="triggerPhoneCam()">手机扫码</button>
         <button class="btn btn-blue" onclick="openManualModal()">无码商品</button>
+        <input type="file" id="camFileInput" accept="image/*" capture="environment" style="display:none" onchange="handleCamPhoto(this)">
       </div>
+
       <table>
         <thead><tr><th>商品名称</th><th>单价</th><th>数量</th><th>小计</th><th>操作</th></tr></thead>
         <tbody id="cartBody"></tbody>
@@ -442,6 +445,42 @@ function switchTab(name, btn){
   if(name==='goods') loadProducts();
   if(name==='report') loadSummary();
   if(name==='pos') document.getElementById('scanInput').focus();
+}
+async function handleBarcodeValue(code){
+  code = (code || '').trim();
+  if(!code) return;
+  const res = await fetch('/api/product/' + encodeURIComponent(code));
+  const data = await res.json();
+  if(data.found){
+    addToCart(data.product);
+    speak(data.product.name + data.product.price + '元');
+  } else {
+    openProductModal(code);
+  }
+}
+
+function triggerPhoneCam(){
+  document.getElementById('camFileInput').click();
+}
+
+async function handleCamPhoto(input){
+  const file = input.files && input.files[0];
+  input.value = '';
+  if(!file) return;
+  try{
+    if('BarcodeDetector' in window){
+      const detector = new BarcodeDetector({formats: ['ean_13','ean_8','code_128','code_39','upc_a','upc_e','qr_code']});
+      const bmp = await createImageBitmap(file);
+      const codes = await detector.detect(bmp);
+      if(codes.length > 0){
+        await handleBarcodeValue(codes[0].rawValue);
+        return;
+      }
+    }
+    alert('未识别到清晰条码，请对准商品条形码重新拍一张');
+  }catch(e){
+    alert('当前浏览器不支持原生条码识别，请使用 Chrome / Edge / 系统自带浏览器');
+  }
 }
 
 document.getElementById('scanInput').addEventListener('keydown', async function(e){
