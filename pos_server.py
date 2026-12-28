@@ -259,3 +259,364 @@ def summary():
         "by_method": {k: round(v, 2) for k, v in by_method.items()},
         "orders": orders_list[:50]
     })
+LOGIN_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>四伯收银 - 安全验证</title>
+<style>
+body{margin:0;background:#111827;color:#f9fafb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh}
+.box{background:#1f2937;padding:28px;border-radius:14px;width:90%;max-width:340px;box-shadow:0 10px 25px rgba(0,0,0,.5);text-align:center}
+h2{margin:0 0 8px;font-size:22px;color:#34d399}
+p{margin:0 0 20px;font-size:13px;color:#9ca3af}
+input{width:100%;box-sizing:border-box;padding:12px;border-radius:8px;border:1px solid #374151;background:#111827;color:#fff;font-size:16px;margin-bottom:14px;text-align:center}
+button{width:100%;padding:12px;border:none;border-radius:8px;background:#10b981;color:#fff;font-size:16px;font-weight:bold;cursor:pointer}
+.err{color:#f87171;font-size:13px;margin-bottom:12px}
+</style>
+</head>
+<body>
+<div class="box">
+  <h2>四伯收银</h2>
+  <p>局域网远程看店 / 查账安全验证</p>
+  {% if error %}<div class="err">{{ error }}</div>{% endif %}
+  <form method="post">
+    <input type="password" name="password" placeholder="请输入看店密码" autofocus required>
+    <button type="submit">进入收银台</button>
+  </form>
+</div>
+</body>
+</html>"""
+
+MAIN_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ app_name }} - 电脑/手机双端收银系统</title>
+<style>
+*{box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif}
+body{margin:0;background:#0f172a;color:#f8fafb}
+.topbar{background:#1e293b;padding:12px 18px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #334155;flex-wrap:wrap;gap:8px}
+.brand{font-size:20px;font-weight:bold;color:#34d399}
+.sub{font-size:12px;color:#94a3b8}
+.tabs{display:flex;gap:8px}
+.tab{padding:8px 14px;border-radius:8px;border:none;background:#334155;color:#e2e8f0;cursor:pointer;font-weight:bold}
+.tab.active{background:#10b981;color:#fff}
+.container{max-width:1100px;margin:0 auto;padding:16px}
+.grid{display:grid;grid-template-columns:1.4fr 1fr;gap:16px}
+@media(max-width:768px){.grid{grid-template-columns:1fr}}
+.card{background:#1e293b;border-radius:12px;padding:16px;border:1px solid #334155}
+.scan-box{display:flex;gap:8px;margin-bottom:12px}
+input,select{padding:11px 12px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#fff;font-size:15px}
+.scan-input{flex:1;font-size:17px;border-color:#10b981}
+.btn{padding:10px 14px;border:none;border-radius:8px;font-weight:bold;cursor:pointer;font-size:14px;color:#fff}
+.btn-green{background:#10b981}.btn-blue{background:#3b82f6}.btn-amber{background:#f59e0b}.btn-red{background:#ef4444}.btn-gray{background:#475569}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:10px 8px;border-bottom:1px solid #334155;text-align:left}
+.total-bar{font-size:28px;font-weight:bold;color:#34d399;margin:12px 0;display:flex;justify-content:space-between;align-items:center}
+.pay-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:10px}
+.pay-btn{padding:14px;font-size:16px;border-radius:10px;border:none;font-weight:bold;color:#fff;cursor:pointer}
+.stat-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px}
+.stat{background:#0f172a;padding:12px;border-radius:10px;border:1px solid #334155}
+.stat-val{font-size:20px;font-weight:bold;color:#34d399;margin-top:4px}
+.modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.7);align-items:center;justify-content:center;z-index:99}
+.modal-box{background:#1e293b;padding:20px;border-radius:12px;width:90%;max-width:380px}
+.modal-box input{width:100%;margin-bottom:10px}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div>
+    <div class="brand">{{ app_name }} <span class="sub">作者：{{ author }}</span></div>
+    <div class="sub">手机局域网访问地址: <b>{{ lan_url }}</b> (密码: sibo8888)</div>
+  </div>
+  <div class="tabs">
+    <button class="tab active" onclick="switchTab('pos',this)">收银台</button>
+    <button class="tab" onclick="switchTab('goods',this)">商品库</button>
+    <button class="tab" onclick="switchTab('report',this)">今日账单</button>
+    {% if not is_local %}<a href="/logout"><button class="tab" style="background:#ef4444">退出</button></a>{% endif %}
+  </div>
+</div>
+
+<div class="container">
+  <div id="tab-pos" class="grid">
+    <div class="card">
+      <div class="scan-box">
+        <input id="scanInput" class="scan-input" placeholder="请用扫码枪扫商品条码 / 输入后回车" autofocus>
+        <button class="btn btn-blue" onclick="openManualModal()">无码商品</button>
+      </div>
+      <table>
+        <thead><tr><th>商品名称</th><th>单价</th><th>数量</th><th>小计</th><th>操作</th></tr></thead>
+        <tbody id="cartBody"></tbody>
+      </table>
+    </div>
+    <div class="card">
+      <div style="color:#94a3b8;font-size:13px">应收合计（支持一键抹零）</div>
+      <div class="total-bar">
+        <span>¥ <span id="totalText">0.00</span></span>
+        <button class="btn btn-amber" onclick="wipeZero()">一键抹零</button>
+      </div>
+      <div style="display:flex;gap:8px;margin-bottom:10px">
+        <button class="btn btn-gray" style="flex:1" onclick="clearCart()">清空重来</button>
+      </div>
+      <div class="pay-grid">
+        <button class="pay-btn" style="background:#10b981" onclick="doCheckout('微信')">微信收款</button>
+        <button class="pay-btn" style="background:#0ea5e9" onclick="doCheckout('支付宝')">支付宝收款</button>
+        <button class="pay-btn" style="background:#f59e0b" onclick="doCheckout('现金')">现金收款</button>
+      </div>
+      <div style="margin-top:14px;font-size:12px;color:#94a3b8">
+        数据实时保存于：{{ data_dir }}（自动生成每日 Excel 表格）
+      </div>
+    </div>
+  </div>
+
+  <div id="tab-goods" class="card hidden">
+    <div class="scan-box">
+      <input id="searchGoods" placeholder="输入条码或商品名称搜索..." oninput="loadProducts()">
+      <button class="btn btn-green" onclick="openProductModal('')">+ 新增商品</button>
+    </div>
+    <table>
+      <thead><tr><th>条形码</th><th>商品名称</th><th>售价</th><th>进价</th><th>库存</th><th>操作</th></tr></thead>
+      <tbody id="goodsBody"></tbody>
+    </table>
+  </div>
+
+  <div id="tab-report" class="card hidden">
+    <div class="stat-cards">
+      <div class="stat"><div class="sub">今日总营业额</div><div class="stat-val" id="statSales">¥0.00</div></div>
+      <div class="stat"><div class="sub">今日预估毛利</div><div class="stat-val" id="statProfit">¥0.00</div></div>
+      <div class="stat"><div class="sub">微信收款</div><div class="stat-val" id="statWx">¥0.00</div></div>
+      <div class="stat"><div class="sub">支付宝收款</div><div class="stat-val" id="statAli">¥0.00</div></div>
+      <div class="stat"><div class="sub">现金收款</div><div class="stat-val" id="statCash">¥0.00</div></div>
+    </div>
+    <table>
+      <thead><tr><th>时间</th><th>单号</th><th>收款方式</th><th>金额</th><th>商品明细</th></tr></thead>
+      <tbody id="ordersBody"></tbody>
+    </table>
+  </div>
+</div>
+
+<div id="prodModal" class="modal">
+  <div class="modal-box">
+    <h3 style="margin-top:0">商品建档 / 修改价格</h3>
+    <input id="mBarcode" placeholder="商品条形码">
+    <input id="mName" placeholder="商品名称（如：可口可乐330ml）">
+    <input id="mPrice" type="number" step="0.01" placeholder="零售价（元）">
+    <input id="mCost" type="number" step="0.01" placeholder="进货价（元，选填，用于算利润）">
+    <input id="mStock" type="number" placeholder="当前库存数量（选填）">
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn btn-gray" onclick="closeModal('prodModal')">取消</button>
+      <button class="btn btn-green" onclick="saveProduct()">保存入库</button>
+    </div>
+  </div>
+</div>
+
+<div id="manualModal" class="modal">
+  <div class="modal-box">
+    <h3 style="margin-top:0">无码商品快捷计价</h3>
+    <input id="manName" value="散装/无码商品" placeholder="商品名称">
+    <input id="manPrice" type="number" step="0.01" placeholder="输入金额（元）">
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn btn-gray" onclick="closeModal('manualModal')">取消</button>
+      <button class="btn btn-green" onclick="addManualItem()">加入账单</button>
+    </div>
+  </div>
+</div>
+<script>
+let cart = [];
+let customTotal = null;
+
+function speak(text){
+  try{
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'zh-CN';
+    window.speechSynthesis.speak(u);
+  }catch(e){}
+}
+
+function switchTab(name, btn){
+  document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));
+  btn.classList.add('active');
+  ['pos','goods','report'].forEach(t=>document.getElementById('tab-'+t).classList.add('hidden'));
+  document.getElementById('tab-'+name).classList.remove('hidden');
+  if(name==='goods') loadProducts();
+  if(name==='report') loadSummary();
+  if(name==='pos') document.getElementById('scanInput').focus();
+}
+
+document.getElementById('scanInput').addEventListener('keydown', async function(e){
+  if(e.key === 'Enter'){
+    const code = this.value.trim();
+    this.value = '';
+    if(!code) return;
+    const res = await fetch('/api/product/' + encodeURIComponent(code));
+    const data = await res.json();
+    if(data.found){
+      addToCart(data.product);
+      speak(data.product.name + data.product.price + '元');
+    } else {
+      openProductModal(code);
+    }
+  }
+});
+
+function addToCart(p){
+  customTotal = null;
+  const exist = cart.find(i=>i.barcode === p.barcode);
+  if(exist){ exist.qty += 1; }
+  else{ cart.push({barcode:p.barcode, name:p.name, price:p.price, cost:p.cost||0, qty:1}); }
+  renderCart();
+}
+
+function changeQty(idx, delta){
+  customTotal = null;
+  cart[idx].qty += delta;
+  if(cart[idx].qty <= 0) cart.splice(idx, 1);
+  renderCart();
+}
+
+function clearCart(){ cart = []; customTotal = null; renderCart(); document.getElementById('scanInput').focus(); }
+
+function wipeZero(){
+  const raw = cart.reduce((s,i)=>s + i.price * i.qty, 0);
+  if(raw <= 0) return;
+  customTotal = Math.floor(raw);
+  renderCart();
+}
+
+function renderCart(){
+  const tbody = document.getElementById('cartBody');
+  tbody.innerHTML = cart.map((item, idx)=>`
+    <tr>
+      <td>${item.name}</td>
+      <td>¥${item.price.toFixed(2)}</td>
+      <td>
+        <button class="btn btn-gray" style="padding:2px 8px" onclick="changeQty(${idx},-1)">-</button>
+        <span style="margin:0 6px">${item.qty}</span>
+        <button class="btn btn-gray" style="padding:2px 8px" onclick="changeQty(${idx},1)">+</button>
+      </td>
+      <td>¥${(item.price*item.qty).toFixed(2)}</td>
+      <td><button class="btn btn-red" style="padding:4px 8px" onclick="changeQty(${idx},-999)">删</button></td>
+    </tr>
+  `).join('');
+  const sum = cart.reduce((s,i)=>s + i.price * i.qty, 0);
+  const finalVal = customTotal !== null ? customTotal : sum;
+  document.getElementById('totalText').innerText = finalVal.toFixed(2);
+}
+
+async function doCheckout(method){
+  if(cart.length === 0) return alert('请先扫描或添加商品');
+  const sum = cart.reduce((s,i)=>s + i.price * i.qty, 0);
+  const finalVal = customTotal !== null ? customTotal : sum;
+  const res = await fetch('/api/checkout', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({items: cart, total: finalVal, pay_method: method})
+  });
+  const data = await res.json();
+  if(data.ok){
+    speak(method + '收款' + finalVal + '元');
+    clearCart();
+  }
+}
+
+function openProductModal(code){
+  document.getElementById('mBarcode').value = code;
+  document.getElementById('mName').value = '';
+  document.getElementById('mPrice').value = '';
+  document.getElementById('mCost').value = '';
+  document.getElementById('mStock').value = '10';
+  document.getElementById('prodModal').style.display = 'flex';
+  setTimeout(()=>document.getElementById(code ? 'mName' : 'mBarcode').focus(), 100);
+}
+
+function openManualModal(){
+  document.getElementById('manPrice').value = '';
+  document.getElementById('manualModal').style.display = 'flex';
+  setTimeout(()=>document.getElementById('manPrice').focus(), 100);
+}
+
+function closeModal(id){ document.getElementById(id).style.display = 'none'; document.getElementById('scanInput').focus(); }
+
+function addManualItem(){
+  const name = document.getElementById('manName').value.trim() || '无码商品';
+  const price = parseFloat(document.getElementById('manPrice').value);
+  if(isNaN(price) || price <= 0) return alert('请输入正确金额');
+  addToCart({barcode:'MANUAL_'+Date.now(), name, price, cost:0});
+  closeModal('manualModal');
+}
+
+async function saveProduct(){
+  const barcode = document.getElementById('mBarcode').value.trim();
+  const name = document.getElementById('mName').value.trim();
+  const price = parseFloat(document.getElementById('mPrice').value);
+  const cost = parseFloat(document.getElementById('mCost').value) || 0;
+  const stock = parseInt(document.getElementById('mStock').value) || 0;
+  if(!barcode || !name || isNaN(price)) return alert('请填写完整条码、名称和售价');
+  const res = await fetch('/api/products', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({barcode, name, price, cost, stock})
+  });
+  const data = await res.json();
+  if(data.ok){
+    closeModal('prodModal');
+    addToCart({barcode, name, price, cost});
+    loadProducts();
+  }
+}
+
+async function loadProducts(){
+  const q = document.getElementById('searchGoods').value.trim();
+  const res = await fetch('/api/products?q=' + encodeURIComponent(q));
+  const data = await res.json();
+  document.getElementById('goodsBody').innerHTML = data.products.map(p=>`
+    <tr>
+      <td>${p.barcode}</td><td>${p.name}</td><td>¥${p.price.toFixed(2)}</td>
+      <td>¥${(p.cost||0).toFixed(2)}</td><td>${p.stock}</td>
+      <td><button class="btn btn-blue" style="padding:4px 8px" onclick='editProd(${JSON.stringify(p)})'>改价</button></td>
+    </tr>
+  `).join('');
+}
+
+function editProd(p){
+  document.getElementById('mBarcode').value = p.barcode;
+  document.getElementById('mName').value = p.name;
+  document.getElementById('mPrice').value = p.price;
+  document.getElementById('mCost').value = p.cost || 0;
+  document.getElementById('mStock').value = p.stock || 0;
+  document.getElementById('prodModal').style.display = 'flex';
+}
+
+async function loadSummary(){
+  const res = await fetch('/api/summary');
+  const d = await res.json();
+  document.getElementById('statSales').innerText = '¥' + d.total_sales.toFixed(2);
+  document.getElementById('statProfit').innerText = '¥' + d.total_profit.toFixed(2);
+  document.getElementById('statWx').innerText = '¥' + (d.by_method['微信']||0).toFixed(2);
+  document.getElementById('statAli').innerText = '¥' + (d.by_method['支付宝']||0).toFixed(2);
+  document.getElementById('statCash').innerText = '¥' + (d.by_method['现金']||0).toFixed(2);
+  document.getElementById('ordersBody').innerHTML = d.orders.map(o=>`
+    <tr>
+      <td>${o.time}</td><td>${o.order_no}</td><td>${o.pay_method}</td>
+      <td>¥${o.total.toFixed(2)}</td><td>${o.items.map(i=>i.name+'x'+i.qty).join(', ')}</td>
+    </tr>
+  `).join('');
+}
+</script>
+</body>
+</html>
+"""
+
+def open_browser_later():
+    time.sleep(1.2)
+    webbrowser.open(f"http://127.0.0.1:{PORT}")
+
+if __name__ == "__main__":
+    init_db()
+    print("========================================")
+    print(f"  {APP_NAME} (作者: {AUTHOR}) 已启动！")
+    print(f"  本机收银地址: http://127.0.0.1:{PORT}")
+    print(f"  手机看店地址: http://{get_lan_ip()}:{PORT}")
+    print(f"  局域网密码:   {DEFAULT_PASSWORD}")
+    print("========================================")
+    threading.Thread(target=open_browser_later, daemon=True).start()
+    app.run(host="0.0.0.0", port=PORT, debug=False)
