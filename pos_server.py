@@ -15,13 +15,6 @@ APP_NAME = "四伯收银"
 AUTHOR = "四伯"
 PORT = 8888
 DEFAULT_PASSWORD = os.environ.get("SIBO_PASS", "sibo8888")
-PASS_FILE = os.path.join(DATA_DIR, "password.txt")
-def get_password():
-    if os.path.exists(PASS_FILE):
-        p = open(PASS_FILE, encoding="utf-8").read().strip()
-        if p: return p
-    return DEFAULT_PASSWORD
-
 if getattr(sys, "frozen", False):
     BASE_DIR = os.path.dirname(sys.executable)
 else:
@@ -30,6 +23,13 @@ else:
 DATA_DIR = os.path.join(BASE_DIR, "四伯收银数据")
 os.makedirs(DATA_DIR, exist_ok=True)
 DB_PATH = os.path.join(DATA_DIR, "sibo_pos.db")
+PASS_FILE = os.path.join(DATA_DIR, "password.txt")
+
+def get_password():
+    if os.path.exists(PASS_FILE):
+        p = open(PASS_FILE, encoding="utf-8").read().strip()
+        if p: return p
+    return DEFAULT_PASSWORD
 
 app = Flask(__name__)
 app.secret_key = "sibo_pos_secret_key_2026_local_only"
