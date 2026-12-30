@@ -15,6 +15,12 @@ APP_NAME = "四伯收银"
 AUTHOR = "四伯"
 PORT = 8888
 DEFAULT_PASSWORD = os.environ.get("SIBO_PASS", "sibo8888")
+PASS_FILE = os.path.join(DATA_DIR, "password.txt")
+def get_password():
+    if os.path.exists(PASS_FILE):
+        p = open(PASS_FILE, encoding="utf-8").read().strip()
+        if p: return p
+    return DEFAULT_PASSWORD
 
 if getattr(sys, "frozen", False):
     BASE_DIR = os.path.dirname(sys.executable)
@@ -134,7 +140,7 @@ def login_page():
     error = ""
     if request.method == "POST":
         pwd = request.form.get("password", "").strip()
-        if pwd == DEFAULT_PASSWORD:
+        if pwd == get_password()
             failed_attempts.pop(ip, None)
             session["authed"] = True
             return redirect(url_for("index"))
@@ -153,6 +159,20 @@ def login_page():
 def logout():
     session.clear()
     return redirect(url_for("login_page"))
+@app.route("/api/password", methods=["POST"])
+@login_required
+def set_password():
+    pw = str((request.json or {}).get("password", "")).strip()
+    if len(pw) < 4: return jsonify({"ok": False, "msg": "密码至少4位"})
+    open(PASS_FILE, "w", encoding="utf-8").write(pw)
+    return jsonify({"ok": True})
+
+@app.route("/api/products/<barcode>", methods=["DELETE"])
+@login_required
+def delete_product(barcode):
+    with get_db() as conn:
+        conn.execute("DELETE FROM products WHERE barcode = ?", (barcode.strip(),))
+    return jsonify({"ok": True})
 
 
 @app.route("/")
@@ -347,7 +367,7 @@ th,td{padding:10px 8px;border-bottom:1px solid #334155;text-align:left}
 <div class="topbar">
   <div>
     <div class="brand">{{ app_name }} <span class="sub">作者：{{ author }}</span></div>
-    <div class="sub">手机局域网访问地址: <b>{{ lan_url }}</b> (密码: sibo8888)</div>
+    <div class="sub">手机局域网访问地址: <b>{{ lan_url }}</b> (密码: ****)</div>
   </div>
 <div class="tabs">
     <button class="tab active" onclick="switchTab('pos',this)">收银台</button>
@@ -355,6 +375,8 @@ th,td{padding:10px 8px;border-bottom:1px solid #334155;text-align:left}
     <button class="tab" onclick="switchTab('restock',this)">待进货</button>
     <button class="tab" onclick="switchTab('cost',this)">进价查询</button>
     <button class="tab" onclick="switchTab('report',this)">今日账单</button>
+    <button class="tab" style="background:#6366f1" onclick="openPwdModal()">改密码</button>
+
     {% if not is_local %}<a href="/logout"><button class="tab" style="background:#ef4444">退出</button></a>{% endif %}
   </div>
 </div>
@@ -464,6 +486,17 @@ th,td{padding:10px 8px;border-bottom:1px solid #334155;text-align:left}
     </div>
   </div>
 </div>
+<div id="pwdModal" class="modal">
+  <div class="modal-box">
+    <h3 style="margin-top:0">修改手机看店密码</h3>
+    <input id="newPwdInput" type="text" placeholder="输入新密码（至少4位）">
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn btn-gray" onclick="closeModal('pwdModal')">取消</button>
+      <button class="btn btn-green" onclick="saveNewPwd()">保存新密码</button>
+    </div>
+  </div>
+</div>
+
 <script>
 let cart = [];
 let customTotal = null;
@@ -605,11 +638,23 @@ async function saveProduct(){
   if((await res.json()).ok){ closeModal('prodModal'); addToCart({barcode, name, price, box_price, cost}); loadProducts(); loadCostList(); }
 }
 function editProd(p){ ['mBarcode','mName','mPrice','mBoxPrice','mCost'].forEach((id,k)=>document.getElementById(id).value=p[['barcode','name','price','box_price','cost'][k]]||''); document.getElementById('prodModal').style.display='flex'; }
+function openPwdModal(){ document.getElementById('newPwdInput').value=''; document.getElementById('pwdModal').style.display='flex'; }
+async function saveNewPwd(){
+  const password = document.getElementById('newPwdInput').value.trim();
+  const res = await (await fetch('/api/password', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({password})})).json();
+  if(res.ok){ alert('密码修改成功，手机下次登录请用新密码'); closeModal('pwdModal'); } else { alert(res.msg); }
+}
+async function delProd(code, name){
+  if(!confirm('确定要永久删除【' + name + '】吗？')) return;
+  await fetch('/api/products/' + encodeURIComponent(code), {method:'DELETE'}); loadProducts(); loadCostList();
+}
+
 async function toggleRestock(code){ await fetch('/api/products/'+encodeURIComponent(code)+'/restock',{method:'POST'}); loadProducts(); loadRestockList(); }
 async function loadProducts(){
   const d = await (await fetch('/api/products?q='+encodeURIComponent(document.getElementById('searchGoods').value.trim()))).json();
-  document.getElementById('goodsBody').innerHTML = d.products.map(p=>`<tr><td>${p.barcode}</td><td>${p.name}</td><td>¥${p.price.toFixed(2)}</td><td>${p.box_price>0?'¥'+p.box_price.toFixed(2):'-'}</td><td><button class="btn btn-blue" style="padding:4px 8px" onclick='editProd(${JSON.stringify(p)})'>改价</button> <button class="btn ${p.low_stock?'btn-red':'btn-amber'}" style="padding:4px 8px" onclick="toggleRestock('${p.barcode}')">${p.low_stock?'取消缺货':'标记缺货'}</button></td></tr>`).join('');
+  document.getElementById('goodsBody').innerHTML = d.products.map(p=>`<tr><td>${p.barcode}</td><td>${p.name}</td><td>¥${p.price.toFixed(2)}</td><td>${p.box_price>0?'¥'+p.box_price.toFixed(2):'-'}</td><td><button class="btn btn-blue" style="padding:4px 8px" onclick='editProd(${JSON.stringify(p)})'>改价</button> <button class="btn ${p.low_stock?'btn-red':'btn-amber'}" style="padding:4px 8px" onclick="toggleRestock('${p.barcode}')">${p.low_stock?'取消缺货':'标记缺货'}</button> <button class="btn btn-red" style="padding:4px 8px" onclick="delProd('${p.barcode}','${p.name.replace(/'/g,'')}')">删除</button></td></tr>`).join('');
 }
+
 async function loadRestockList(){
   const d = await (await fetch('/api/products')).json();
   document.getElementById('restockBody').innerHTML = d.products.filter(p=>p.low_stock).map(p=>`<tr><td>${p.barcode}</td><td>${p.name}</td><td>¥${p.price.toFixed(2)}</td><td>¥${(p.cost||0).toFixed(2)}</td><td><button class="btn btn-green" style="padding:4px 8px" onclick="toggleRestock('${p.barcode}')">已补货(移出)</button></td></tr>`).join('');
@@ -640,7 +685,7 @@ if __name__ == "__main__":
     print(f"  {APP_NAME} (作者: {AUTHOR}) 已启动！")
     print(f"  本机收银地址: http://127.0.0.1:{PORT}")
     print(f"  手机看店地址: http://{get_lan_ip()}:{PORT}")
-    print(f"  局域网密码:   {DEFAULT_PASSWORD}")
+    print(f"  局域网密码:   {get_password()}")
     print("========================================")
     threading.Thread(target=open_browser_later, daemon=True).start()
     app.run(host="0.0.0.0", port=PORT, debug=False)
