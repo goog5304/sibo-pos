@@ -59,6 +59,27 @@ def init_db():
                 created_at TEXT NOT NULL
             )
         """)
+        for sql in [
+            "ALTER TABLE products ADD COLUMN box_price REAL DEFAULT 0",
+            "ALTER TABLE products ADD COLUMN low_stock INTEGER DEFAULT 0"
+        ]:
+            try: conn.execute(sql)
+            except Exception: pass
+
+def lookup_cn_barcode(code):
+    import urllib.request
+    apis = [
+        ("https://mxnzp.com" + code, lambda d: d.get("data", {}).get("goodsName", "")),
+        ("https://openfoodfacts.org" + code + ".json", lambda d: d.get("product", {}).get("product_name_zh") or d.get("product", {}).get("product_name") or "")
+    ]
+    for url, parse in apis:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            data = json.loads(urllib.request.urlopen(req, timeout=4).read().decode("utf-8"))
+            name = parse(data).strip()
+            if name: return name
+        except Exception: continue
+    return ""
 
 
 def get_lan_ip():
@@ -160,6 +181,18 @@ def get_product(barcode):
     return jsonify({"ok": True, "found": False, "barcode": barcode})
 
 
+@app.route("/api/lookup/<barcode>")
+@login_required
+def api_lookup(barcode):
+    return jsonify({"ok": True, "name": lookup_cn_barcode(barcode.strip())})
+
+@app.route("/api/products/<barcode>/restock", methods=["POST"])
+@login_required
+def api_toggle_restock(barcode):
+    with get_db() as conn:
+        conn.execute("UPDATE products SET low_stock = 1 - COALESCE(low_stock, 0) WHERE barcode = ?", (barcode.strip(),))
+    return jsonify({"ok": True})
+
 @app.route("/api/products", methods=["GET", "POST"])
 @login_required
 def manage_products():
@@ -167,32 +200,20 @@ def manage_products():
         kw = request.args.get("q", "").strip()
         with get_db() as conn:
             if kw:
-                rows = conn.execute(
-                    "SELECT * FROM products WHERE barcode LIKE ? OR name LIKE ? ORDER BY updated_at DESC LIMIT 100",
-                    (f"%{kw}%", f"%{kw}%")
-                ).fetchall()
+                rows = conn.execute("SELECT * FROM products WHERE barcode LIKE ? OR name LIKE ? ORDER BY updated_at DESC LIMIT 200", (f"%{kw}%", f"%{kw}%")).fetchall()
             else:
-                rows = conn.execute("SELECT * FROM products ORDER BY updated_at DESC LIMIT 100").fetchall()
+                rows = conn.execute("SELECT * FROM products ORDER BY updated_at DESC LIMIT 200").fetchall()
         return jsonify({"ok": True, "products": [dict(r) for r in rows]})
-
     data = request.json or {}
-    barcode = str(data.get("barcode", "")).strip()
-    name = str(data.get("name", "")).strip()
-    price = float(data.get("price", 0))
-    cost = float(data.get("cost", 0))
-    stock = int(data.get("stock", 0))
+    barcode, name = str(data.get("barcode", "")).strip(), str(data.get("name", "")).strip()
+    price, box_price, cost = float(data.get("price", 0)), float(data.get("box_price", 0)), float(data.get("cost", 0))
     if not barcode or not name or price < 0:
-        return jsonify({"ok": False, "msg": "条码、名称和售价不能为空"})
+        return jsonify({"ok": False, "msg": "条码、名称和零售价不能为空"})
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with get_db() as conn:
-        conn.execute("""
-            INSERT INTO products (barcode, name, price, cost, stock, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(barcode) DO UPDATE SET
-                name=excluded.name, price=excluded.price, cost=excluded.cost,
-                stock=excluded.stock, updated_at=excluded.updated_at
-        """, (barcode, name, price, cost, stock, now_str))
+        conn.execute("INSERT INTO products (barcode, name, price, box_price, cost, stock, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?) ON CONFLICT(barcode) DO UPDATE SET name=excluded.name, price=excluded.price, box_price=excluded.box_price, cost=excluded.cost, updated_at=excluded.updated_at", (barcode, name, price, box_price, cost, now_str))
     return jsonify({"ok": True})
+
 
 
 @app.route("/api/checkout", methods=["POST"])
@@ -330,9 +351,11 @@ th,td{padding:10px 8px;border-bottom:1px solid #334155;text-align:left}
     <div class="brand">{{ app_name }} <span class="sub">作者：{{ author }}</span></div>
     <div class="sub">手机局域网访问地址: <b>{{ lan_url }}</b> (密码: sibo8888)</div>
   </div>
-  <div class="tabs">
+<div class="tabs">
     <button class="tab active" onclick="switchTab('pos',this)">收银台</button>
     <button class="tab" onclick="switchTab('goods',this)">商品库</button>
+    <button class="tab" onclick="switchTab('restock',this)">待进货</button>
+    <button class="tab" onclick="switchTab('cost',this)">进价查询</button>
     <button class="tab" onclick="switchTab('report',this)">今日账单</button>
     {% if not is_local %}<a href="/logout"><button class="tab" style="background:#ef4444">退出</button></a>{% endif %}
   </div>
@@ -341,15 +364,14 @@ th,td{padding:10px 8px;border-bottom:1px solid #334155;text-align:left}
 <div class="container">
   <div id="tab-pos" class="grid">
     <div class="card">
-           <div class="scan-box">
+      <div class="scan-box">
         <input id="scanInput" class="scan-input" placeholder="扫码枪扫条码 / 输入回车" autofocus>
         <button class="btn btn-green" onclick="triggerPhoneCam()">手机扫码</button>
         <button class="btn btn-blue" onclick="openManualModal()">无码商品</button>
         <input type="file" id="camFileInput" accept="image/*" capture="environment" style="display:none" onchange="handleCamPhoto(this)">
       </div>
-
       <table>
-        <thead><tr><th>商品名称</th><th>单价</th><th>数量</th><th>小计</th><th>操作</th></tr></thead>
+        <thead><tr><th>商品名称</th><th>单价/整件</th><th>数量</th><th>小计</th><th>操作</th></tr></thead>
         <tbody id="cartBody"></tbody>
       </table>
     </div>
@@ -379,8 +401,26 @@ th,td{padding:10px 8px;border-bottom:1px solid #334155;text-align:left}
       <button class="btn btn-green" onclick="openProductModal('')">+ 新增商品</button>
     </div>
     <table>
-      <thead><tr><th>条形码</th><th>商品名称</th><th>售价</th><th>进价</th><th>库存</th><th>操作</th></tr></thead>
+      <thead><tr><th>条形码</th><th>商品名称</th><th>零售价</th><th>整件价</th><th>状态/操作</th></tr></thead>
       <tbody id="goodsBody"></tbody>
+    </table>
+  </div>
+
+  <div id="tab-restock" class="card hidden">
+    <div style="margin-bottom:12px;color:#f59e0b;font-weight:bold">急需补货清单（在商品库点击“标记缺货”即可加入此处）</div>
+    <table>
+      <thead><tr><th>条形码</th><th>商品名称</th><th>零售价</th><th>进货参考价</th><th>操作</th></tr></thead>
+      <tbody id="restockBody"></tbody>
+    </table>
+  </div>
+
+  <div id="tab-cost" class="card hidden">
+    <div class="scan-box">
+      <input id="searchCost" placeholder="输入条码或商品名查询进价..." oninput="loadCostList()">
+    </div>
+    <table>
+      <thead><tr><th>条形码</th><th>商品名称</th><th>进货底价</th><th>零售价</th><th>整件价</th><th>操作</th></tr></thead>
+      <tbody id="costBody"></tbody>
     </table>
   </div>
 
@@ -402,17 +442,18 @@ th,td{padding:10px 8px;border-bottom:1px solid #334155;text-align:left}
 <div id="prodModal" class="modal">
   <div class="modal-box">
     <h3 style="margin-top:0">商品建档 / 修改价格</h3>
-    <input id="mBarcode" placeholder="商品条形码">
-    <input id="mName" placeholder="商品名称（如：可口可乐330ml）">
-    <input id="mPrice" type="number" step="0.01" placeholder="零售价（元）">
-    <input id="mCost" type="number" step="0.01" placeholder="进货价（元，选填，用于算利润）">
-    <input id="mStock" type="number" placeholder="当前库存数量（选填）">
+    <input id="mBarcode" placeholder="扫码或输入商品条形码" onkeydown="if(event.key==='Enter'){event.preventDefault();autoFillName(this.value);}">
+    <input id="mName" placeholder="商品名称（扫条码自动查询填入）">
+    <input id="mPrice" type="number" step="0.01" placeholder="单品零售价（元）">
+    <input id="mBoxPrice" type="number" step="0.01" placeholder="整件价格（元，选填，没有填0）">
+    <input id="mCost" type="number" step="0.01" placeholder="进货价（元，选填，在进价查询中查看）">
     <div style="display:flex;gap:8px;justify-content:flex-end">
       <button class="btn btn-gray" onclick="closeModal('prodModal')">取消</button>
       <button class="btn btn-green" onclick="saveProduct()">保存入库</button>
     </div>
   </div>
 </div>
+
 
 <div id="manualModal" class="modal">
   <div class="modal-box">
@@ -430,80 +471,77 @@ let cart = [];
 let customTotal = null;
 
 function speak(text){
-  try{
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'zh-CN';
-    window.speechSynthesis.speak(u);
-  }catch(e){}
+  try{ const u = new SpeechSynthesisUtterance(text); u.lang = 'zh-CN'; window.speechSynthesis.speak(u); }catch(e){}
 }
 
 function switchTab(name, btn){
   document.querySelectorAll('.tab').forEach(b=>b.classList.remove('active'));
   btn.classList.add('active');
-  ['pos','goods','report'].forEach(t=>document.getElementById('tab-'+t).classList.add('hidden'));
+  ['pos','goods','restock','cost','report'].forEach(t=>document.getElementById('tab-'+t).classList.add('hidden'));
   document.getElementById('tab-'+name).classList.remove('hidden');
   if(name==='goods') loadProducts();
+  if(name==='restock') loadRestockList();
+  if(name==='cost') loadCostList();
   if(name==='report') loadSummary();
   if(name==='pos') document.getElementById('scanInput').focus();
 }
+
+async function autoFillName(code){
+  code = (code || '').trim();
+  if(!code) return;
+  const nameInput = document.getElementById('mName');
+  nameInput.placeholder = '正在查询商品名称...';
+  try{
+    const res = await fetch('/api/lookup/' + encodeURIComponent(code));
+    const data = await res.json();
+    if(data.name && !nameInput.value.trim()){ nameInput.value = data.name; }
+  }catch(e){}
+  nameInput.placeholder = '商品名称（扫条码自动查询填入）';
+}
+
 async function handleBarcodeValue(code){
   code = (code || '').trim();
   if(!code) return;
   const res = await fetch('/api/product/' + encodeURIComponent(code));
   const data = await res.json();
-  if(data.found){
-    addToCart(data.product);
-    speak(data.product.name + data.product.price + '元');
-  } else {
-    openProductModal(code);
-  }
+  if(data.found){ addToCart(data.product); speak(data.product.name + data.product.price + '元'); }
+  else { openProductModal(code); }
 }
 
-function triggerPhoneCam(){
-  document.getElementById('camFileInput').click();
-}
+function triggerPhoneCam(){ document.getElementById('camFileInput').click(); }
 
 async function handleCamPhoto(input){
-  const file = input.files && input.files[0];
-  input.value = '';
+  const file = input.files && input.files[0]; input.value = '';
   if(!file) return;
   try{
     if('BarcodeDetector' in window){
       const detector = new BarcodeDetector({formats: ['ean_13','ean_8','code_128','code_39','upc_a','upc_e','qr_code']});
       const bmp = await createImageBitmap(file);
       const codes = await detector.detect(bmp);
-      if(codes.length > 0){
-        await handleBarcodeValue(codes[0].rawValue);
-        return;
-      }
+      if(codes.length > 0){ await handleBarcodeValue(codes[0].rawValue); return; }
     }
     alert('未识别到清晰条码，请对准商品条形码重新拍一张');
-  }catch(e){
-    alert('当前浏览器不支持原生条码识别，请使用 Chrome / Edge / 系统自带浏览器');
-  }
+  }catch(e){ alert('当前浏览器不支持原生条码识别，请使用 Chrome / Edge / 系统自带浏览器'); }
 }
 
 document.getElementById('scanInput').addEventListener('keydown', async function(e){
-  if(e.key === 'Enter'){
-    const code = this.value.trim();
-    this.value = '';
-    if(!code) return;
-    const res = await fetch('/api/product/' + encodeURIComponent(code));
-    const data = await res.json();
-    if(data.found){
-      addToCart(data.product);
-      speak(data.product.name + data.product.price + '元');
-    } else {
-      openProductModal(code);
-    }
-  }
+  if(e.key === 'Enter'){ const code = this.value.trim(); this.value = ''; await handleBarcodeValue(code); }
 });
 
 function addToCart(p){
   customTotal = null;
-  const exist = cart.find(i=>i.barcode === p.barcode);
+  const exist = cart.find(i=>i.barcode === p.barcode && !i.isBox);
   if(exist){ exist.qty += 1; }
-  else{ cart.push({barcode:p.barcode, name:p.name, price:p.price, cost:p.cost||0, qty:1}); }
+  else{ cart.push({barcode:p.barcode, name:p.name, unitPrice:p.price, boxPrice:p.box_price||0, price:p.price, isBox:false, cost:p.cost||0, qty:1}); }
+  renderCart();
+}
+
+function toggleBoxMode(idx){
+  customTotal = null;
+  const item = cart[idx];
+  if(!item.boxPrice || item.boxPrice <= 0) return alert('该商品未设置整件价，请先在商品库设置');
+  item.isBox = !item.isBox;
+  item.price = item.isBox ? item.boxPrice : item.unitPrice;
   renderCart();
 }
 
@@ -527,8 +565,8 @@ function renderCart(){
   const tbody = document.getElementById('cartBody');
   tbody.innerHTML = cart.map((item, idx)=>`
     <tr>
-      <td>${item.name}</td>
-      <td>¥${item.price.toFixed(2)}</td>
+      <td>${item.name}${item.isBox ? ' <span style="color:#f59e0b;font-weight:bold">[整件]</span>' : ''}</td>
+      <td>¥${item.price.toFixed(2)} ${item.boxPrice > 0 ? `<button class="btn btn-amber" style="padding:2px 6px;font-size:12px" onclick="toggleBoxMode(${idx})">${item.isBox?'切单品':'切整件'}</button>` : ''}</td>
       <td>
         <button class="btn btn-gray" style="padding:2px 8px" onclick="changeQty(${idx},-1)">-</button>
         <span style="margin:0 6px">${item.qty}</span>
@@ -542,105 +580,54 @@ function renderCart(){
   const finalVal = customTotal !== null ? customTotal : sum;
   document.getElementById('totalText').innerText = finalVal.toFixed(2);
 }
-
 async function doCheckout(method){
-  if(cart.length === 0) return alert('请先扫描或添加商品');
-  const sum = cart.reduce((s,i)=>s + i.price * i.qty, 0);
-  const finalVal = customTotal !== null ? customTotal : sum;
-  const res = await fetch('/api/checkout', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({items: cart, total: finalVal, pay_method: method})
-  });
-  const data = await res.json();
-  if(data.ok){
-    speak(method + '收款' + finalVal + '元');
-    clearCart();
-  }
+  if(!cart.length) return alert('购物车为空');
+  const total = customTotal !== null ? customTotal : cart.reduce((s,i)=>s + i.price*i.qty, 0);
+  const res = await fetch('/api/checkout', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({items:cart, total, pay_method:method})});
+  if((await res.json()).ok){ speak(method + '收款' + total + '元'); clearCart(); }
 }
-
 function openProductModal(code){
-  document.getElementById('mBarcode').value = code;
-  document.getElementById('mName').value = '';
-  document.getElementById('mPrice').value = '';
-  document.getElementById('mCost').value = '';
-  document.getElementById('mStock').value = '10';
+  ['mBarcode','mName','mPrice','mBoxPrice','mCost'].forEach(id=>document.getElementById(id).value='');
+  document.getElementById('mBarcode').value = code || '';
   document.getElementById('prodModal').style.display = 'flex';
-  setTimeout(()=>document.getElementById(code ? 'mName' : 'mBarcode').focus(), 100);
+  if(code) autoFillName(code);
 }
-
-function openManualModal(){
-  document.getElementById('manPrice').value = '';
-  document.getElementById('manualModal').style.display = 'flex';
-  setTimeout(()=>document.getElementById('manPrice').focus(), 100);
-}
-
+function openManualModal(){ document.getElementById('manPrice').value = ''; document.getElementById('manualModal').style.display = 'flex'; }
 function closeModal(id){ document.getElementById(id).style.display = 'none'; document.getElementById('scanInput').focus(); }
-
 function addManualItem(){
-  const name = document.getElementById('manName').value.trim() || '无码商品';
-  const price = parseFloat(document.getElementById('manPrice').value);
+  const name = document.getElementById('manName').value.trim() || '无码商品', price = parseFloat(document.getElementById('manPrice').value);
   if(isNaN(price) || price <= 0) return alert('请输入正确金额');
-  addToCart({barcode:'MANUAL_'+Date.now(), name, price, cost:0});
-  closeModal('manualModal');
+  addToCart({barcode:'MANUAL_'+Date.now(), name, price, box_price:0, cost:0}); closeModal('manualModal');
 }
 
 async function saveProduct(){
-  const barcode = document.getElementById('mBarcode').value.trim();
-  const name = document.getElementById('mName').value.trim();
-  const price = parseFloat(document.getElementById('mPrice').value);
-  const cost = parseFloat(document.getElementById('mCost').value) || 0;
-  const stock = parseInt(document.getElementById('mStock').value) || 0;
-  if(!barcode || !name || isNaN(price)) return alert('请填写完整条码、名称和售价');
-  const res = await fetch('/api/products', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({barcode, name, price, cost, stock})
-  });
-  const data = await res.json();
-  if(data.ok){
-    closeModal('prodModal');
-    addToCart({barcode, name, price, cost});
-    loadProducts();
-  }
+  const barcode = document.getElementById('mBarcode').value.trim(), name = document.getElementById('mName').value.trim(), price = parseFloat(document.getElementById('mPrice').value), box_price = parseFloat(document.getElementById('mBoxPrice').value)||0, cost = parseFloat(document.getElementById('mCost').value)||0;
+  if(!barcode || !name || isNaN(price)) return alert('请填写完整条码、名称和零售价');
+  const res = await fetch('/api/products', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({barcode, name, price, box_price, cost})});
+  if((await res.json()).ok){ closeModal('prodModal'); addToCart({barcode, name, price, box_price, cost}); loadProducts(); loadCostList(); }
 }
-
+function editProd(p){ ['mBarcode','mName','mPrice','mBoxPrice','mCost'].forEach((id,k)=>document.getElementById(id).value=p[['barcode','name','price','box_price','cost'][k]]||''); document.getElementById('prodModal').style.display='flex'; }
+async function toggleRestock(code){ await fetch('/api/products/'+encodeURIComponent(code)+'/restock',{method:'POST'}); loadProducts(); loadRestockList(); }
 async function loadProducts(){
-  const q = document.getElementById('searchGoods').value.trim();
-  const res = await fetch('/api/products?q=' + encodeURIComponent(q));
-  const data = await res.json();
-  document.getElementById('goodsBody').innerHTML = data.products.map(p=>`
-    <tr>
-      <td>${p.barcode}</td><td>${p.name}</td><td>¥${p.price.toFixed(2)}</td>
-      <td>¥${(p.cost||0).toFixed(2)}</td><td>${p.stock}</td>
-      <td><button class="btn btn-blue" style="padding:4px 8px" onclick='editProd(${JSON.stringify(p)})'>改价</button></td>
-    </tr>
-  `).join('');
+  const d = await (await fetch('/api/products?q='+encodeURIComponent(document.getElementById('searchGoods').value.trim()))).json();
+  document.getElementById('goodsBody').innerHTML = d.products.map(p=>`<tr><td>${p.barcode}</td><td>${p.name}</td><td>¥${p.price.toFixed(2)}</td><td>${p.box_price>0?'¥'+p.box_price.toFixed(2):'-'}</td><td><button class="btn btn-blue" style="padding:4px 8px" onclick='editProd(${JSON.stringify(p)})'>改价</button> <button class="btn ${p.low_stock?'btn-red':'btn-amber'}" style="padding:4px 8px" onclick="toggleRestock('${p.barcode}')">${p.low_stock?'取消缺货':'标记缺货'}</button></td></tr>`).join('');
 }
-
-function editProd(p){
-  document.getElementById('mBarcode').value = p.barcode;
-  document.getElementById('mName').value = p.name;
-  document.getElementById('mPrice').value = p.price;
-  document.getElementById('mCost').value = p.cost || 0;
-  document.getElementById('mStock').value = p.stock || 0;
-  document.getElementById('prodModal').style.display = 'flex';
+async function loadRestockList(){
+  const d = await (await fetch('/api/products')).json();
+  document.getElementById('restockBody').innerHTML = d.products.filter(p=>p.low_stock).map(p=>`<tr><td>${p.barcode}</td><td>${p.name}</td><td>¥${p.price.toFixed(2)}</td><td>¥${(p.cost||0).toFixed(2)}</td><td><button class="btn btn-green" style="padding:4px 8px" onclick="toggleRestock('${p.barcode}')">已补货(移出)</button></td></tr>`).join('');
 }
-
+async function loadCostList(){
+  const d = await (await fetch('/api/products?q='+encodeURIComponent(document.getElementById('searchCost').value.trim()))).json();
+  document.getElementById('costBody').innerHTML = d.products.map(p=>`<tr><td>${p.barcode}</td><td>${p.name}</td><td style="color:#f59e0b;font-weight:bold">¥${(p.cost||0).toFixed(2)}</td><td>¥${p.price.toFixed(2)}</td><td>${p.box_price>0?'¥'+p.box_price.toFixed(2):'-'}</td><td><button class="btn btn-blue" style="padding:4px 8px" onclick='editProd(${JSON.stringify(p)})'>改价</button></td></tr>`).join('');
+}
 async function loadSummary(){
-  const res = await fetch('/api/summary');
-  const d = await res.json();
-  document.getElementById('statSales').innerText = '¥' + d.total_sales.toFixed(2);
-  document.getElementById('statProfit').innerText = '¥' + d.total_profit.toFixed(2);
-  document.getElementById('statWx').innerText = '¥' + (d.by_method['微信']||0).toFixed(2);
-  document.getElementById('statAli').innerText = '¥' + (d.by_method['支付宝']||0).toFixed(2);
-  document.getElementById('statCash').innerText = '¥' + (d.by_method['现金']||0).toFixed(2);
-  document.getElementById('ordersBody').innerHTML = d.orders.map(o=>`
-    <tr>
-      <td>${o.time}</td><td>${o.order_no}</td><td>${o.pay_method}</td>
-      <td>¥${o.total.toFixed(2)}</td><td>${o.items.map(i=>i.name+'x'+i.qty).join(', ')}</td>
-    </tr>
-  `).join('');
+  const d = await (await fetch('/api/summary')).json();
+  ['Sales','Profit'].forEach(k=>document.getElementById('stat'+k).innerText='¥'+d['total_'+k.toLowerCase()].toFixed(2));
+  [['Wx','微信'],['Ali','支付宝'],['Cash','现金']].forEach(([id,m])=>document.getElementById('stat'+id).innerText='¥'+(d.by_method[m]||0).toFixed(2));
+  document.getElementById('ordersBody').innerHTML = d.orders.map(o=>`<tr><td>${o.time}</td><td>${o.order_no}</td><td>${o.pay_method}</td><td>¥${o.total.toFixed(2)}</td><td>${o.items.map(i=>i.name+'x'+i.qty).join(', ')}</td></tr>`).join('');
 }
 </script>
+
 </body>
 </html>
 """
