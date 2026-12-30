@@ -140,7 +140,7 @@ def login_page():
     error = ""
     if request.method == "POST":
         pwd = request.form.get("password", "").strip()
-        if pwd == get_password()
+                if pwd == get_password():
             failed_attempts.pop(ip, None)
             session["authed"] = True
             return redirect(url_for("index"))
