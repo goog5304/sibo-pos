@@ -68,18 +68,16 @@ def init_db():
 
 def lookup_cn_barcode(code):
     import urllib.request
-    apis = [
-        ("https://mxnzp.com" + code, lambda d: d.get("data", {}).get("goodsName", "")),
-        ("https://openfoodfacts.org" + code + ".json", lambda d: d.get("product", {}).get("product_name_zh") or d.get("product", {}).get("product_name") or "")
-    ]
-    for url, parse in apis:
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            data = json.loads(urllib.request.urlopen(req, timeout=4).read().decode("utf-8"))
-            name = parse(data).strip()
-            if name: return name
-        except Exception: continue
-    return ""
+    try:
+        host = "https://www.mxnzp.com"
+        path = "/api/barcode/goods/details"
+        url = f"{host}{path}?barcode={code}&app_id=lvtmpbpljcpkyilt&app_secret=rbiCpJDJuyPdgFcoNMM0QWH3xkbavvef"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        data = json.loads(urllib.request.urlopen(req, timeout=5).read().decode("utf-8"))
+        return data.get("data", {}).get("goodsName", "").strip()
+    except Exception:
+        return ""
+
 
 
 def get_lan_ip():
